@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>鞭炮连锁爆炸测试</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Noto+Sans+SC:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg: #0a0a0f; --fg: #e8e6e3; --muted: #6b7280; --accent: #ff4d00; --card: rgba(20, 20, 28, 0.92); --border: rgba(255, 77, 0, 0.3); }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Noto Sans SC', sans-serif; background: var(--bg); color: var(--fg); overflow: hidden; }
+    #canvas-container { position: fixed; inset: 0; z-index: 1; }
+
+    .control-panel {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 100;
+      display: flex; gap: 10px; padding: 12px 16px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px; backdrop-filter: blur(12px);
+    }
+
+    .btn {
+      font-family: 'Orbitron', sans-serif; font-weight: 700; font-size: 11px;
+      padding: 8px 16px; border: none; border-radius: 5px; cursor: pointer;
+      transition: all 0.12s ease; text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .btn-primary { background: linear-gradient(135deg, var(--accent) 0%, #cc3d00 100%); color: white; box-shadow: 0 3px 12px rgba(255, 77, 0, 0.3); }
+    .btn-primary:hover:not(:disabled) { transform: translateY(-1px); }
+    .btn-secondary { background: rgba(255, 255, 255, 0.06); color: var(--fg); border: 1px solid rgba(255, 255, 255, 0.1); }
+    .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .stats-panel {
+      position: fixed; top: 16px; right: 16px; z-index: 100;
+      padding: 12px 16px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 8px; backdrop-filter: blur(12px); min-width: 130px;
+    }
+    .stats-title { font-family: 'Orbitron', sans-serif; font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
+    .stat-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .stat-label { font-size: 11px; color: var(--muted); }
+    .stat-value { font-family: 'Orbitron', sans-serif; font-size: 18px; font-weight: 900; color: var(--accent); }
+
+    .title-overlay { position: fixed; top: 16px; left: 16px; z-index: 100; }
+    .main-title { font-family: 'Orbitron', sans-serif; font-size: 18px; font-weight: 900; color: var(--fg); letter-spacing: 1px; margin-bottom: 3px; }
+    .sub-title { font-size: 10px; color: var(--muted); }
+
+    .loading-overlay { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; transition: opacity 0.3s ease; }
+    .loading-overlay.hidden { opacity: 0; pointer-events: none; }
+    .loading-spinner { width: 36px; height: 36px; border: 2px solid rgba(255, 77, 0, 0.15); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+    .loading-text { margin-top: 12px; font-family: 'Orbitron', sans-serif; color: var(--muted); font-size: 10px; letter-spacing: 1px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .flash-overlay { position: fixed; inset: 0; background: white; opacity: 0; pointer-events: none; z-index: 50; transition: opacity 0.01s; }
+    .flash-overlay.active { opacity: 0.12; }
+  </style>
+</head>
+<body>
+  <div class="loading-overlay" id="loading"><div class="loading-spinner"></div><div class="loading-text">LOADING</div></div>
+  <div class="flash-overlay" id="flash"></div>
+
+  <div class="title-overlay"><h1 class="main-title">FIRECRACKER CHAIN REACTION</h1><p class="sub-title">GPU-Accelerated Physics</p></div>
+
+  <div class="stats-panel">
+    <div class="stats-title">Statistics</div>
+    <div class="stat-row"><span class="stat-label">Remaining</span><span class="stat-value" id="remaining">0</span></div>
+    <div class="stat-row"><span class="stat-label">Explosions</span><span class="stat-value" id="explosions">0</span></div>
+    <div class="stat-row"><span class="stat-label">FPS</span><span class="stat-value" id="fps">60</span></div>
+  </div>
+
+  <div class="control-panel">
+    <button class="btn btn-primary" id="startBtn">Start</button>
+    <button class="btn btn-secondary" id="resetBtn">Reset</button>
+  </div>
+
+  <div id="canvas-container"></div>
+
+  <script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }</script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // =============================================
+    // 常量
+    // =============================================
+    const GRAVITY = 9.8;
+    const AIR_DRAG = 0.998;
+    const ANGULAR_DRAG = 0.97;
+    const GROUND_BOUNCE = 0.2;
+    const WALL_BOUNCE = 0.15;
+    const FRICTION = 0.5;
+    const EXPLOSION_FORCE = 3.5;
+    const EXPLOSION_RADIUS = 3.0;
+    const IGNITE_RADIUS = 4.0;
+    const BURN_TIME = 1500;
+    const FC_RADIUS = 0.55;
+
+    const BOX = { w: 10, h: 8, d: 10 };
+    const BOX_POS = { x: 0, y: 0, z: -5 };
+
+    const CELL_SIZE = 1.2;
+    const GRID_W = Math.ceil(BOX.w / CELL_SIZE) + 2;
+    const GRID_D = Math.ceil(BOX.d / CELL_SIZE) + 2;
+
+    // =============================================
+    // 空间网格
+    // =============================================
+    class SpatialGrid {
+      constructor() {
+        this.cells = new Array(GRID_W * GRID_D);
+        for (let i = 0; i < this.cells.length; i++) this.cells[i] = [];
+        this.offsetX = BOX_POS.x - BOX.w / 2 - CELL_SIZE;
+        this.offsetZ = BOX_POS.z - BOX.d / 2 - CELL_SIZE;
+      }
+      clear() { for (let i = 0; i < this.cells.length; i++) this.cells[i].length = 0; }
+      insert(fc) {
+        const gx = Math.floor((fc.x - this.offsetX) / CELL_SIZE);
+        const gz = Math.floor((fc.z - this.offsetZ) / CELL_SIZE);
+        if (gx >= 0 && gx < GRID_W && gz >= 0 && gz < GRID_D) this.cells[gz * GRID_W + gx].push(fc);
+      }
+      getNeighbors(fc, out) {
+        out.length = 0;
+        const gx = Math.floor((fc.x - this.offsetX) / CELL_SIZE);
+        const gz = Math.floor((fc.z - this.offsetZ) / CELL_SIZE);
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = gx + dx, nz = gz + dz;
+            if (nx >= 0 && nx < GRID_W && nz >= 0 && nz < GRID_D) {
+              const cell = this.cells[nz * GRID_W + nx];
+              for (let i = 0; i < cell.length; i++) if (cell[i] !== fc) out.push(cell[i]);
+            }
+          }
+        }
+      }
+    }
+
+    // =============================================
+    // 鞭炮系统 - InstancedMesh + SoA
+    // =============================================
+    class FirecrackerSystem {
+      constructor(scene) {
+        this.scene = scene;
+        this.maxCount = 120;
+        this.activeCount = 0;
+
+        // SoA 数据
+        this.x = new Float32Array(this.maxCount);
+        this.y = new Float32Array(this.maxCount);
+        this.z = new Float32Array(this.maxCount);
+        this.vx = new Float32Array(this.maxCount);
+        this.vy = new Float32Array(this.maxCount);
+        this.vz = new Float32Array(this.maxCount);
+        this.ax = new Float32Array(this.maxCount);
+        this.ay = new Float32Array(this.maxCount);
+        this.az = new Float32Array(this.maxCount);
+        this.qx = new Float32Array(this.maxCount);
+        this.qy = new Float32Array(this.maxCount);
+        this.qz = new Float32Array(this.maxCount);
+        this.qw = new Float32Array(this.maxCount);
+        this.burnStart = new Float32Array(this.maxCount);
+        this.burnDelay = new Float32Array(this.maxCount);
+        this.fuseScale = new Float32Array(this.maxCount);
+        this.state = new Uint8Array(this.maxCount);
+        this.sleepTimer = new Float32Array(this.maxCount);
+        this.onGround = new Uint8Array(this.maxCount);
+
+        this.neighbors = [];
+        this._createMeshes();
+      }
+
+      _createMeshes() {
+        // 鞭炮主体 - 红色圆柱
+        const bodyGeo = new THREE.CylinderGeometry(0.1, 0.1, 1.0, 8);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0xdd0000, roughness: 0.55 });
+        this.bodyMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, this.maxCount);
+        this.bodyMesh.castShadow = true;
+        this.scene.add(this.bodyMesh);
+
+        // 封土
+        const capGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.05, 8);
+        const capMat = new THREE.MeshStandardMaterial({ color: 0xdaa520, roughness: 0.75 });
+        this.capMesh = new THREE.InstancedMesh(capGeo, capMat, this.maxCount * 2);
+        this.capMesh.castShadow = true;
+        this.scene.add(this.capMesh);
+
+        // 引线
+        const fuseGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.5, 4);
+        const fuseMat = new THREE.MeshStandardMaterial({ color: 0x20b2aa, roughness: 0.4 });
+        this.fuseMesh = new THREE.InstancedMesh(fuseGeo, fuseMat, this.maxCount);
+        this.scene.add(this.fuseMesh);
+
+        // 火星
+        const sparkGeo = new THREE.SphereGeometry(0.06, 4, 4);
+        const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff4400, transparent: true });
+        this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, this.maxCount);
+        this.scene.add(this.sparkMesh);
+
+        // 点光源池
+        this.lights = [];
+        for (let i = 0; i < 15; i++) {
+          const l = new THREE.PointLight(0xff4500, 1.5, 2.5);
+          l.visible = false;
+          this.scene.add(l);
+          this.lights.push({ light: l, usedBy: -1 });
+        }
+
+        this.dummy = new THREE.Object3D();
+        this.dummyScale = new THREE.Vector3();
+      }
+
+      spawn(x, y, z, vx = 0, vy = 0, vz = 0) {
+        if (this.activeCount >= this.maxCount) return -1;
+        const i = this.activeCount++;
+        this.x[i] = x; this.y[i] = y; this.z[i] = z;
+        this.vx[i] = vx; this.vy[i] = vy; this.vz[i] = vz;
+        this.ax[i] = (Math.random() - 0.5) * 1;
+        this.ay[i] = (Math.random() - 0.5) * 1;
+        this.az[i] = (Math.random() - 0.5) * 1;
+        this.qx[i] = 0; this.qy[i] = 0; this.qz[i] = 0; this.qw[i] = 1;
+        this.burnStart[i] = -1; this.burnDelay[i] = 0; this.fuseScale[i] = 1;
+        this.state[i] = 1; this.sleepTimer[i] = 0; this.onGround[i] = 0;
+        return i;
+      }
+
+      ignite(idx, delay = 0) {
+        if (this.state[idx] !== 1 && this.state[idx] !== 2) return;
+        this.state[idx] = 3;
+        this.burnStart[idx] = performance.now();
+        this.burnDelay[idx] = delay;
+        this.sleepTimer[idx] = 0;
+      }
+
+      applyExplosion(idx, cx, cy, cz) {
+        if (this.state[idx] === 4) return;
+        const dx = this.x[idx] - cx, dy = this.y[idx] - cy, dz = this.z[idx] - cz;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < EXPLOSION_RADIUS && dist > 0.1) {
+          const strength = EXPLOSION_FORCE * Math.pow(1 - dist / EXPLOSION_RADIUS, 1.2);
+          let nx = dx / dist, ny = Math.abs(dy / dist) * 0.4 + 0.3, nz = dz / dist;
+          const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          nx /= nLen; ny /= nLen; nz /= nLen;
+          this.vx[idx] += nx * strength; this.vy[idx] += ny * strength; this.vz[idx] += nz * strength;
+          this.ax[idx] = (Math.random() - 0.5) * 5; this.ay[idx] = (Math.random() - 0.5) * 5; this.az[idx] = (Math.random() - 0.5) * 5;
+          this.onGround[idx] = 0; this.sleepTimer[idx] = 0;
+          if (this.state[idx] === 2) this.state[idx] = 1;
+        }
+      }
+
+      physicsStep(dt, grid) {
+        const halfW = BOX.w / 2 - FC_RADIUS * 0.45, halfD = BOX.d / 2 - FC_RADIUS * 0.45, topY = BOX.h, groundY = FC_RADIUS * 0.4;
+
+        grid.clear();
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] === 4) continue;
+          grid.insert({ idx: i, x: this.x[i], z: this.z[i] });
+        }
+
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] === 4) continue;
+
+          this.vy[i] -= GRAVITY * dt;
+          this.vx[i] *= AIR_DRAG; this.vy[i] *= AIR_DRAG; this.vz[i] *= AIR_DRAG;
+          this.ax[i] *= ANGULAR_DRAG; this.ay[i] *= ANGULAR_DRAG; this.az[i] *= ANGULAR_DRAG;
+          this.x[i] += this.vx[i] * dt; this.y[i] += this.vy[i] * dt; this.z[i] += this.vz[i] * dt;
+
+          const angSpd = Math.sqrt(this.ax[i] * this.ax[i] + this.ay[i] * this.ay[i] + this.az[i] * this.az[i]);
+          if (angSpd > 0.01) {
+            const halfAng = angSpd * dt * 0.5, s = Math.sin(halfAng) / angSpd, c = Math.cos(halfAng);
+            const dqx = this.ax[i] * s, dqy = this.ay[i] * s, dqz = this.az[i] * s, dqw = c;
+            const qx = this.qx[i], qy = this.qy[i], qz = this.qz[i], qw = this.qw[i];
+            this.qx[i] = qw * dqx + qx * dqw + qy * dqz - qz * dqy;
+            this.qy[i] = qw * dqy - qx * dqz + qy * dqw + qz * dqx;
+            this.qz[i] = qw * dqz + qx * dqy - qy * dqx + qz * dqw;
+            this.qw[i] = qw * dqw - qx * dqx - qy * dqy - qz * dqz;
+          }
+
+          if (this.y[i] < groundY) {
+            this.y[i] = groundY;
+            if (this.vy[i] < -0.1) { this.vy[i] *= -GROUND_BOUNCE; this.vx[i] *= FRICTION; this.vz[i] *= FRICTION; }
+            else this.vy[i] = 0;
+            this.onGround[i] = 1;
+          } else this.onGround[i] = 0;
+
+          const localX = this.x[i] - BOX_POS.x, localZ = this.z[i] - BOX_POS.z;
+          if (this.y[i] < topY) {
+            if (localX < -halfW) { this.x[i] = BOX_POS.x - halfW; if (this.vx[i] < 0) this.vx[i] *= -WALL_BOUNCE; }
+            else if (localX > halfW) { this.x[i] = BOX_POS.x + halfW; if (this.vx[i] > 0) this.vx[i] *= -WALL_BOUNCE; }
+            if (localZ < -halfD) { this.z[i] = BOX_POS.z - halfD; if (this.vz[i] < 0) this.vz[i] *= -WALL_BOUNCE; }
+            else if (localZ > halfD) { this.z[i] = BOX_POS.z + halfD; if (this.vz[i] > 0) this.vz[i] *= -WALL_BOUNCE; }
+          }
+
+          const spd = this.vx[i] * this.vx[i] + this.vy[i] * this.vy[i] + this.vz[i] * this.vz[i];
+          if (spd < 0.001 && this.onGround[i]) {
+            this.sleepTimer[i] += dt;
+            if (this.sleepTimer[i] > 0.15 && this.state[i] === 1) {
+              this.state[i] = 2; this.vx[i] = this.vy[i] = this.vz[i] = 0; this.ax[i] = this.ay[i] = this.az[i] = 0;
+            }
+          } else this.sleepTimer[i] = 0;
+        }
+
+        // 碰撞检测
+        const minDist = FC_RADIUS * 2, minDistSq = minDist * minDist;
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] === 4) continue;
+          grid.getNeighbors({ x: this.x[i], z: this.z[i] }, this.neighbors);
+          for (let j = 0; j < this.neighbors.length; j++) {
+            const ni = this.neighbors[j].idx;
+            if (this.state[ni] === 4 || ni <= i) continue;
+            const dx = this.x[i] - this.x[ni], dy = this.y[i] - this.y[ni], dz = this.z[i] - this.z[ni];
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < minDistSq && distSq > 0.01) {
+              const dist = Math.sqrt(distSq), overlap = (minDist - dist) * 0.5;
+              const nx = dx / dist, ny = dy / dist, nz = dz / dist;
+              this.x[i] += nx * overlap; this.y[i] += ny * overlap; this.z[i] += nz * overlap;
+              this.x[ni] -= nx * overlap; this.y[ni] -= ny * overlap; this.z[ni] -= nz * overlap;
+              const relVn = (this.vx[i] - this.vx[ni]) * nx + (this.vy[i] - this.vy[ni]) * ny + (this.vz[i] - this.vz[ni]) * nz;
+              if (relVn < 0) {
+                const imp = -relVn * 0.4;
+                this.vx[i] += nx * imp; this.vy[i] += ny * imp; this.vz[i] += nz * imp;
+                this.vx[ni] -= nx * imp; this.vy[ni] -= ny * imp; this.vz[ni] -= nz * imp;
+              }
+            }
+          }
+        }
+      }
+
+      updateRender(now) {
+        const fcH = 1.0, capH = 0.05, fuseLen = 0.5;
+        let bodyCount = 0, capCount = 0, fuseCount = 0, sparkCount = 0;
+
+        for (let l of this.lights) l.usedBy = -1;
+        let lightIdx = 0;
+
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] === 4) continue;
+
+          if (this.state[i] === 3) {
+            const elapsed = now - this.burnStart[i];
+            if (elapsed >= this.burnDelay[i]) this.fuseScale[i] = Math.max(0, 1 - (elapsed - this.burnDelay[i]) / BURN_TIME);
+          }
+
+          this.dummy.position.set(this.x[i], this.y[i], this.z[i]);
+          this.dummy.quaternion.set(this.qx[i], this.qy[i], this.qz[i], this.qw[i]);
+          this.dummy.updateMatrix();
+          this.bodyMesh.setMatrixAt(bodyCount++, this.dummy.matrix);
+
+          this.dummy.position.y = this.y[i] + fcH / 2 + capH / 2;
+          this.dummy.updateMatrix();
+          this.capMesh.setMatrixAt(capCount++, this.dummy.matrix);
+          this.dummy.position.y = this.y[i] - fcH / 2 - capH / 2;
+          this.dummy.updateMatrix();
+          this.capMesh.setMatrixAt(capCount++, this.dummy.matrix);
+
+          const fuseY = this.y[i] + fcH / 2 + capH + fuseLen * this.fuseScale[i] / 2;
+          this.dummy.position.set(this.x[i], fuseY, this.z[i]);
+          this.dummyScale.set(1, this.fuseScale[i], 1);
+          this.dummy.scale.copy(this.dummyScale);
+          this.dummy.updateMatrix();
+          this.fuseMesh.setMatrixAt(fuseCount++, this.dummy.matrix);
+
+          if (this.state[i] === 3 && this.fuseScale[i] < 1) {
+            const sparkY = this.y[i] + fcH / 2 + capH + fuseLen * this.fuseScale[i];
+            this.dummy.position.set(this.x[i], sparkY, this.z[i]);
+            this.dummy.scale.set(1, 1, 1);
+            this.dummy.updateMatrix();
+            this.sparkMesh.setMatrixAt(sparkCount++, this.dummy.matrix);
+
+            if (lightIdx < this.lights.length) {
+              const l = this.lights[lightIdx++];
+              l.light.position.set(this.x[i], sparkY, this.z[i]);
+              l.light.visible = true;
+              l.light.intensity = 1.5 + Math.random() * 0.5;
+              l.usedBy = i;
+            }
+          }
+        }
+
+        for (let l of this.lights) if (l.usedBy === -1) l.light.visible = false;
+
+        this.bodyMesh.count = bodyCount; this.capMesh.count = capCount;
+        this.fuseMesh.count = fuseCount; this.sparkMesh.count = sparkCount;
+        this.bodyMesh.instanceMatrix.needsUpdate = true;
+        this.capMesh.instanceMatrix.needsUpdate = true;
+        this.fuseMesh.instanceMatrix.needsUpdate = true;
+        this.sparkMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      checkExplosions(now, onExplode) {
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] !== 3) continue;
+          const elapsed = now - this.burnStart[i];
+          if (elapsed >= this.burnDelay[i] + BURN_TIME) {
+            const pos = { x: this.x[i], y: this.y[i], z: this.z[i] };
+            this.state[i] = 4;
+            onExplode(pos, i);
+          }
+        }
+      }
+
+      triggerChain(cx, cy, cz) {
+        const rSq = IGNITE_RADIUS * IGNITE_RADIUS;
+        for (let i = 0; i < this.activeCount; i++) {
+          if (this.state[i] === 4) continue;
+          const dx = this.x[i] - cx, dy = this.y[i] - cy, dz = this.z[i] - cz;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq < EXPLOSION_RADIUS * EXPLOSION_RADIUS) this.applyExplosion(i, cx, cy, cz);
+          if (distSq < rSq && this.state[i] !== 3) this.ignite(i, 50 + Math.random() * 150);
+        }
+      }
+
+      getCount() { let c = 0; for (let i = 0; i < this.activeCount; i++) if (this.state[i] !== 4) c++; return c; }
+      reset() {
+        this.activeCount = 0; this.bodyMesh.count = 0; this.capMesh.count = 0; this.fuseMesh.count = 0; this.sparkMesh.count = 0;
+        for (let l of this.lights) l.light.visible = false;
+      }
+    }
+
+    // =============================================
+    // GPU粒子系统 - 核心优化
+    // =============================================
+    class GPUParticleSystem {
+      constructor(scene) {
+        this.scene = scene;
+        this.maxParticles = 3000;
+
+        // 粒子属性 - 初始化后不再每帧更新
+        const positions = new Float32Array(this.maxParticles * 3);
+        const velocities = new Float32Array(this.maxParticles * 3);
+        const starts = new Float32Array(this.maxParticles);
+        const lives = new Float32Array(this.maxParticles);
+        const randoms = new Float32Array(this.maxParticles);
+
+        // 初始化在原点
+        for (let i = 0; i < this.maxParticles; i++) {
+          positions[i * 3] = 0;
+          positions[i * 3 + 1] = -1000; // 隐藏
+          positions[i * 3 + 2] = 0;
+          velocities[i * 3] = 0;
+          velocities[i * 3 + 1] = 0;
+          velocities[i * 3 + 2] = 0;
+          starts[i] = -1000;
+          lives[i] = 0;
+          randoms[i] = Math.random();
+        }
+
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('aVelocity', new THREE.BufferAttribute(velocities, 3));
+        geometry.setAttribute('aStart', new THREE.BufferAttribute(starts, 1));
+        geometry.setAttribute('aLife', new THREE.BufferAttribute(lives, 1));
+        geometry.setAttribute('aRandom', new THREE.BufferAttribute(randoms, 1));
+
+        // 自定义着色器 - GPU计算位置
+        const material = new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: { value: 0 },
+            uGravity: { value: GRAVITY },
+            uGround: { value: 0.01 }
+          },
+          vertexShader: `
+            attribute vec3 aVelocity;
+            attribute float aStart;
+            attribute float aLife;
+            attribute float aRandom;
+            
+            uniform float uTime;
+            uniform float uGravity;
+            uniform float uGround;
+            
+            varying float vLife;
+            varying float vRandom;
+            
+            void main() {
+              vLife = 0.0;
+              vRandom = aRandom;
+              
+              float t = uTime - aStart;
+              
+              if (t > 0.0 && t < aLife) {
+                vLife = 1.0 - t / aLife;
+                
+                vec3 pos = position;
+                
+                // 运动方程: p = p0 + v0*t + 0.5*g*t^2
+                pos += aVelocity * t;
+                pos.y += 0.5 * uGravity * t * t;
+                
+                // 地面碰撞 (简化版)
+                if (pos.y < uGround) {
+                  pos.y = uGround;
+                }
+                
+                vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                gl_Position = projectionMatrix * mvPosition;
+                
+                // 粒子大小随生命衰减
+                float size = 0.08 * vLife * (0.8 + aRandom * 0.4);
+                gl_PointSize = size * (300.0 / -mvPosition.z);
+              } else {
+                // 隐藏过期粒子
+                gl_Position = vec4(0.0, 0.0, -1000.0, 1.0);
+                gl_PointSize = 0.0;
+              }
+            }
+          `,
+          fragmentShader: `
+            varying float vLife;
+            varying float vRandom;
+            
+            void main() {
+              if (vLife <= 0.0) discard;
+              
+              // 圆形粒子
+              vec2 center = gl_PointCoord - vec2(0.5);
+              float dist = length(center);
+              if (dist > 0.5) discard;
+              
+              // 红色系颜色，带随机变化
+              float hue = vRandom * 0.05;
+              vec3 color = vec3(0.9 + hue, 0.2 + vRandom * 0.2, 0.1);
+              
+              // 边缘柔和
+              float alpha = vLife * smoothstep(0.5, 0.2, dist);
+              
+              gl_FragColor = vec4(color, alpha);
+            }
+          `,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+
+        this.points = new THREE.Points(geometry, material);
+        this.scene.add(this.points);
+
+        // 属性引用
+        this.positions = geometry.attributes.position.array;
+        this.velocities = geometry.attributes.aVelocity.array;
+        this.starts = geometry.attributes.aStart.array;
+        this.lives = geometry.attributes.aLife.array;
+
+        this.nextIndex = 0;
+        this.startTime = 0;
+      }
+
+      emit(x, y, z, count, speedBase, speedRange, lifeBase) {
+        const posArr = this.positions;
+        const velArr = this.velocities;
+        const startArr = this.starts;
+        const lifeArr = this.lives;
+
+        const now = performance.now() / 1000 - this.startTime;
+
+        for (let i = 0; i < count; i++) {
+          const idx = this.nextIndex;
+          this.nextIndex = (this.nextIndex + 1) % this.maxParticles;
+
+          posArr[idx * 3] = x;
+          posArr[idx * 3 + 1] = y;
+          posArr[idx * 3 + 2] = z;
+
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.random() * Math.PI * 0.5;
+          const spd = speedBase + Math.random() * speedRange;
+
+          velArr[idx * 3] = Math.sin(phi) * Math.cos(theta) * spd;
+          velArr[idx * 3 + 1] = Math.cos(phi) * spd * 0.6 + 1.5;
+          velArr[idx * 3 + 2] = Math.sin(phi) * Math.sin(theta) * spd;
+
+          startArr[idx] = now;
+          lifeArr[idx] = lifeBase + Math.random() * 0.5;
+        }
+      }
+
+      update(time) {
+        this.points.material.uniforms.uTime.value = time - this.startTime;
+        // 只需要上传变化的属性，而不是每帧更新所有
+        this.points.geometry.attributes.position.needsUpdate = true;
+        this.points.geometry.attributes.aVelocity.needsUpdate = true;
+        this.points.geometry.attributes.aStart.needsUpdate = true;
+        this.points.geometry.attributes.aLife.needsUpdate = true;
+      }
+
+      reset() {
+        for (let i = 0; i < this.maxParticles; i++) {
+          this.positions[i * 3 + 1] = -1000;
+          this.starts[i] = -1000;
+        }
+        this.nextIndex = 0;
+        this.startTime = performance.now() / 1000;
+        this.points.geometry.attributes.position.needsUpdate = true;
+        this.points.geometry.attributes.aStart.needsUpdate = true;
+      }
+    }
+
+    // =============================================
+    // 火花系统 - GPU
+    // =============================================
+    class SparkSystem {
+      constructor(scene) {
+        this.scene = scene;
+        this.maxParticles = 800;
+
+        const positions = new Float32Array(this.maxParticles * 3);
+        const velocities = new Float32Array(this.maxParticles * 3);
+        const starts = new Float32Array(this.maxParticles);
+        const lives = new Float32Array(this.maxParticles);
+
+        for (let i = 0; i < this.maxParticles; i++) {
+          positions[i * 3 + 1] = -1000;
+          starts[i] = -1000;
+        }
+
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('aVelocity', new THREE.BufferAttribute(velocities, 3));
+        geometry.setAttribute('aStart', new THREE.BufferAttribute(starts, 1));
+        geometry.setAttribute('aLife', new THREE.BufferAttribute(lives, 1));
+
+        const material = new THREE.ShaderMaterial({
+          uniforms: { uTime: { value: 0 }, uGravity: { value: GRAVITY * 0.6 } },
+          vertexShader: `
+            attribute vec3 aVelocity;
+            attribute float aStart;
+            attribute float aLife;
+            uniform float uTime;
+            uniform float uGravity;
+            varying float vLife;
+            void main() {
+              vLife = 0.0;
+              float t = uTime - aStart;
+              if (t > 0.0 && t < aLife) {
+                vLife = 1.0 - t / aLife;
+                vec3 pos = position + aVelocity * t;
+                pos.y += 0.5 * uGravity * t * t;
+                vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                gl_Position = projectionMatrix * mvPosition;
+                gl_PointSize = 0.12 * vLife * (200.0 / -mvPosition.z);
+              } else {
+                gl_Position = vec4(0.0, 0.0, -1000.0, 1.0);
+                gl_PointSize = 0.0;
+              }
+            }
+          `,
+          fragmentShader: `
+            varying float vLife;
+            void main() {
+              if (vLife <= 0.0) discard;
+              vec2 center = gl_PointCoord - vec2(0.5);
+              if (length(center) > 0.5) discard;
+              vec3 color = vec3(1.0, 0.5 + vLife * 0.3, 0.1);
+              gl_FragColor = vec4(color, vLife);
+            }
+          `,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+
+        this.points = new THREE.Points(geometry, material);
+        this.scene.add(this.points);
+
+        this.positions = geometry.attributes.position.array;
+        this.velocities = geometry.attributes.aVelocity.array;
+        this.starts = geometry.attributes.aStart.array;
+        this.lives = geometry.attributes.aLife.array;
+        this.nextIndex = 0;
+        this.startTime = 0;
+      }
+
+      emit(x, y, z, count) {
+        const now = performance.now() / 1000 - this.startTime;
+        for (let i = 0; i < count; i++) {
+          const idx = this.nextIndex;
+          this.nextIndex = (this.nextIndex + 1) % this.maxParticles;
+
+          this.positions[idx * 3] = x;
+          this.positions[idx * 3 + 1] = y;
+          this.positions[idx * 3 + 2] = z;
+
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.random() * Math.PI * 0.7;
+          const spd = 5 + Math.random() * 6;
+
+          this.velocities[idx * 3] = Math.sin(phi) * Math.cos(theta) * spd;
+          this.velocities[idx * 3 + 1] = Math.cos(phi) * spd * 0.8 + 2;
+          this.velocities[idx * 3 + 2] = Math.sin(phi) * Math.sin(theta) * spd;
+
+          this.starts[idx] = now;
+          this.lives[idx] = 0.8 + Math.random() * 0.4;
+        }
+      }
+
+      update(time) {
+        this.points.material.uniforms.uTime.value = time - this.startTime;
+      }
+
+      reset() {
+        for (let i = 0; i < this.maxParticles; i++) {
+          this.positions[i * 3 + 1] = -1000;
+          this.starts[i] = -1000;
+        }
+        this.nextIndex = 0;
+        this.startTime = performance.now() / 1000;
+      }
+    }
+
+    // =============================================
+    // 爆炸管理器
+    // =============================================
+    class ExplosionManager {
+      constructor(scene) {
+        this.scene = scene;
+        this.debris = new GPUParticleSystem(scene);
+        this.sparks = new SparkSystem(scene);
+
+        // 烟雾 - 简单实例
+        const smokeGeo = new THREE.SphereGeometry(0.15, 4, 4);
+        const smokeMat = new THREE.MeshBasicMaterial({ color: 0x666666, transparent: true, opacity: 0.35 });
+        this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, 100);
+        this.smokeMesh.count = 0;
+        this.scene.add(this.smokeMesh);
+        this.smokeData = [];
+
+        // 光源
+        this.lights = [];
+        for (let i = 0; i < 4; i++) {
+          const l = new THREE.PointLight(0xff6600, 10, 8);
+          l.visible = false;
+          this.scene.add(l);
+          this.lights.push({ light: l, life: 0 });
+        }
+
+        this.dummy = new THREE.Object3D();
+      }
+
+      explode(x, y, z) {
+        this.debris.emit(x, y, z, 50, 2.5, 3.5, 1.5);
+        this.sparks.emit(x, y, z, 25);
+
+        // 烟雾
+        for (let i = 0; i < 6; i++) {
+          this.smokeData.push({
+            x: x + (Math.random() - 0.5) * 0.3,
+            y: y,
+            z: z + (Math.random() - 0.5) * 0.3,
+            vy: 1 + Math.random() * 0.5,
+            life: 1,
+            scale: 1
+          });
+        }
+
+        // 闪光
+        for (let l of this.lights) {
+          if (l.life <= 0) {
+            l.light.position.set(x, y, z);
+            l.light.visible = true;
+            l.light.intensity = 10;
+            l.life = 1;
+            break;
+          }
+        }
+
+        document.getElementById('flash').classList.add('active');
+        setTimeout(() => document.getElementById('flash').classList.remove('active'), 25);
+      }
+
+      update(dt, time) {
+        this.debris.update(time);
+        this.sparks.update(time);
+
+        // 烟雾更新
+        let smokeCount = 0;
+        for (let i = this.smokeData.length - 1; i >= 0; i--) {
+          const s = this.smokeData[i];
+          s.y += s.vy * dt;
+          s.vy -= dt * 0.2;
+          s.life -= dt * 0.12;
+          s.scale += dt * 0.2;
+
+          if (s.life <= 0) { this.smokeData.splice(i, 1); continue; }
+
+          this.dummy.position.set(s.x, s.y, s.z);
+          this.dummy.scale.setScalar(s.scale);
+          this.dummy.updateMatrix();
+          this.smokeMesh.setMatrixAt(smokeCount++, this.dummy.matrix);
+        }
+        this.smokeMesh.count = smokeCount;
+        this.smokeMesh.instanceMatrix.needsUpdate = true;
+
+        // 光源
+        for (let l of this.lights) {
+          if (l.life > 0) {
+            l.life -= dt * 3;
+            l.light.intensity = Math.max(0, l.life * 10);
+            if (l.life <= 0) l.light.visible = false;
+          }
+        }
+      }
+
+      reset() {
+        this.debris.reset();
+        this.sparks.reset();
+        this.smokeData.length = 0;
+        this.smokeMesh.count = 0;
+        for (let l of this.lights) { l.life = 0; l.light.visible = false; }
+      }
+    }
+
+    // =============================================
+    // 主程序
+    // =============================================
+    class App {
+      constructor() {
+        this.scene = null;
+        this.camera = null;
+        this.renderer = null;
+        this.controls = null;
+
+        this.grid = null;
+        this.fcSys = null;
+        this.expMgr = null;
+
+        this.running = false;
+        this.explosionCount = 0;
+
+        this.lastT = 0;
+        this.frameCount = 0;
+        this.fpsTime = 0;
+        this.fps = 60;
+
+        this._init();
+      }
+
+      _init() {
+        this._setupScene();
+        this._setupLights();
+        this._createGround();
+        this._createBox();
+
+        this.grid = new SpatialGrid();
+        this.fcSys = new FirecrackerSystem(this.scene);
+        this.expMgr = new ExplosionManager(this.scene);
+
+        this._setupControls();
+        this._setupUI();
+
+        this._animate();
+        setTimeout(() => document.getElementById('loading').classList.add('hidden'), 300);
+      }
+
+      _setupScene() {
+        const container = document.getElementById('canvas-container');
+        this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(0x0a0a0f);
+        this.scene.fog = new THREE.Fog(0x0a0a0f, 15, 40);
+
+        this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 150);
+        this.camera.position.set(12, 10, 12);
+
+        this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        container.appendChild(this.renderer.domElement);
+        window.addEventListener('resize', () => this._onResize());
+      }
+
+      _setupLights() {
+        this.scene.add(new THREE.AmbientLight(0x404055, 0.3));
+
+        const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+        dir.position.set(10, 18, 10);
+        dir.castShadow = true;
+        dir.shadow.mapSize.set(1024, 1024);
+        dir.shadow.camera.near = 1;
+        dir.shadow.camera.far = 40;
+        dir.shadow.camera.left = -15;
+        dir.shadow.camera.right = 15;
+        dir.shadow.camera.top = 15;
+        dir.shadow.camera.bottom = -15;
+        dir.shadow.bias = -0.001;
+        this.scene.add(dir);
+
+        this.scene.add(new THREE.DirectionalLight(0x3355aa, 0.12).position.set(-6, 6, -6));
+      }
+
+      _createGround() {
+        const geo = new THREE.PlaneGeometry(300, 300);
+        const mat = new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 0.8, metalness: 0.1 });
+        const ground = new THREE.Mesh(geo, mat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        this.scene.add(ground);
+
+        const grid = new THREE.GridHelper(50, 25, 0x333333, 0x222222);
+        grid.position.y = 0.01;
+        this.scene.add(grid);
+      }
+
+      _createBox() {
+        const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.1, roughness: 0.05, side: THREE.DoubleSide, depthWrite: false });
+        const group = new THREE.Group();
+
+        const bottom = new THREE.Mesh(new THREE.PlaneGeometry(BOX.w, BOX.d), glassMat);
+        bottom.rotation.x = -Math.PI / 2;
+        bottom.position.y = 0.01;
+        group.add(bottom);
+
+        const hH = BOX.h / 2;
+        const createWall = (w, h, x, y, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), glassMat); m.position.set(x, y, z); m.rotation.y = ry; return m; };
+        group.add(createWall(BOX.w, BOX.h, 0, hH, BOX.d / 2, 0));
+        group.add(createWall(BOX.w, BOX.h, 0, hH, -BOX.d / 2, Math.PI));
+        group.add(createWall(BOX.d, BOX.h, -BOX.w / 2, hH, 0, Math.PI / 2));
+        group.add(createWall(BOX.d, BOX.h, BOX.w / 2, hH, 0, -Math.PI / 2));
+
+        const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(BOX.w, BOX.h, BOX.d));
+        const edgeLines = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x555555, transparent: true, opacity: 0.4 }));
+        edgeLines.position.y = hH;
+        group.add(edgeLines);
+
+        group.position.set(BOX_POS.x, BOX_POS.y, BOX_POS.z);
+        this.scene.add(group);
+        this.camera.lookAt(BOX_POS.x, BOX.h / 2, BOX_POS.z);
+      }
+
+      _setupControls() {
+        this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+        this.controls.enableDamping = true;
+        this.controls.dampingFactor = 0.06;
+        this.controls.minDistance = 5;
+        this.controls.maxDistance = 30;
+        this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        this.controls.target.set(BOX_POS.x, BOX.h / 2, BOX_POS.z);
+      }
+
+      _setupUI() {
+        document.getElementById('startBtn').addEventListener('click', () => this._start());
+        document.getElementById('resetBtn').addEventListener('click', () => this._reset());
+        this._updateStats();
+      }
+
+      _spawn() {
+        const spawnY = BOX.h + 2.5;
+        for (let g = 0; g < 10; g++) {
+          setTimeout(() => {
+            if (!this.running) return;
+            for (let i = 0; i < 10; i++) {
+              this.fcSys.spawn(
+                BOX_POS.x + (Math.random() - 0.5) * 4,
+                spawnY + Math.random(),
+                BOX_POS.z + (Math.random() - 0.5) * 4,
+                (Math.random() - 0.5) * 0.2, -0.3 - Math.random() * 0.2, (Math.random() - 0.5) * 0.2
+              );
+            }
+          }, g * 120);
+        }
+      }
+
+      _igniter() {
+        const idx = this.fcSys.spawn(BOX_POS.x + 4, BOX.h + 5, BOX_POS.z + 4, -3, 2.5, -3);
+        if (idx >= 0) this.fcSys.ignite(idx, 1200);
+      }
+
+      _start() {
+        if (this.running) return;
+        this.running = true;
+        this.explosionCount = 0;
+        document.getElementById('startBtn').disabled = true;
+        this._spawn();
+        setTimeout(() => { if (this.running) this._igniter(); }, 1500);
+      }
+
+      _reset() {
+        this.running = false;
+        this.fcSys.reset();
+        this.expMgr.reset();
+        this.explosionCount = 0;
+        document.getElementById('startBtn').disabled = false;
+        this._updateStats();
+      }
+
+      _updateStats() {
+        document.getElementById('remaining').textContent = this.fcSys.getCount();
+        document.getElementById('explosions').textContent = this.explosionCount;
+        document.getElementById('fps').textContent = this.fps;
+      }
+
+      _onResize() {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjection();
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+      }
+
+      _animate() {
+        requestAnimationFrame(() => this._animate());
+
+        const now = performance.now();
+        const dt = Math.min((now - this.lastT) / 1000, 0.033);
+        this.lastT = now;
+        const time = now / 1000;
+
+        this.frameCount++;
+        this.fpsTime += dt;
+        if (this.fpsTime >= 0.5) {
+          this.fps = Math.round(this.frameCount / this.fpsTime);
+          this.frameCount = 0;
+          this.fpsTime = 0;
+        }
+
+        this.controls.update();
+
+        if (this.running) {
+          this.fcSys.physicsStep(dt, this.grid);
+          this.fcSys.checkExplosions(now, (pos) => {
+            this.expMgr.explode(pos.x, pos.y, pos.z);
+            this.fcSys.triggerChain(pos.x, pos.y, pos.z);
+            this.explosionCount++;
+          });
+          this.fcSys.updateRender(now);
+          this._updateStats();
+
+          if (this.fcSys.getCount() === 0 && this.explosionCount > 0) {
+            this.running = false;
+            document.getElementById('startBtn').disabled = false;
+          }
+        }
+
+        this.expMgr.update(dt, time);
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
+
+    new App();
+  </script>
+</body>
+</html>
